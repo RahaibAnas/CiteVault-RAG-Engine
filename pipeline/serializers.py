@@ -1,7 +1,5 @@
 from pathlib import Path
-
 from rest_framework import serializers
-
 from .models import Project, Document
 
 MAX_DOCUMENT_SIZE = 5 * 1024 * 1024  # 5 MB
@@ -23,7 +21,6 @@ class ProjectSerializer(serializers.ModelSerializer):
 
 
 class DocumentSerializer(serializers.ModelSerializer):
-
     class Meta:
         model = Document
         fields = [
@@ -36,7 +33,6 @@ class DocumentSerializer(serializers.ModelSerializer):
             "status",
             "uploaded_at",
         ]
-
         read_only_fields = [
             "id",
             "file_size",
@@ -46,25 +42,19 @@ class DocumentSerializer(serializers.ModelSerializer):
         ]
 
     def validate_file(self, uploaded_file):
-
         extension = Path(uploaded_file.name).suffix.lower()
-
         if extension not in ALLOWED_EXTENSIONS:
             raise serializers.ValidationError(
                 "Only PDF, DOCX, and TXT files are allowed."
             )
-
         if uploaded_file.size > MAX_DOCUMENT_SIZE:
             raise serializers.ValidationError("File size must not exceed 5 MB.")
-
         if uploaded_file.size == 0:
             raise serializers.ValidationError("Empty files are not allowed.")
-
         return uploaded_file
 
 
 class ChatRequestSerializer(serializers.Serializer):
-
     question = serializers.CharField(
         required=True,
         min_length=2,
