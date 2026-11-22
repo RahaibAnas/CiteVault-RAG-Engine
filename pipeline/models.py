@@ -24,7 +24,7 @@ class Project(models.Model):
         return self.name
 
 
-def document_upload_path(instance):
+def document_upload_path(instance,filename):
     return (
         f"user_projects/"
         f"user_{instance.project.user_id}/"
