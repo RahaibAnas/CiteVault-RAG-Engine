@@ -1,377 +1,388 @@
-# CiteVault - Asynchronous Multi-Format RAG Engine
+# CiteVault — Conversational RAG Document Assistant
 
+CiteVault is a Django REST API for building project-based, conversational Retrieval-Augmented Generation (RAG) experiences. Users can create projects, upload documents, ask questions about their content, and continue the conversation with context from previous messages.
 
-5. API endpoints I'd implement
-For your pipeline app, I'd start with these endpoints:
-Method    	Endpoint	                                     Purpose              checklist
-POST        /api/accounts/register/                         register user                 [o]
-POST        /api/accounts/login/                            login user                    [o]
-POST        /api/accounts/logout/                           logout user                   [o]
-GET         /api/accounts/profile/                           view profile                 [o]
-POST           /api/projects/	                            Create project                [o]
-GET	        /api/projects/	                                List user's projects          [o]
-GET	      /api/projects/{id}/	                            Project details               [o]
-PATCH   	/api/projects/{id}/	                            Update project                [x]
-DELETE  	/api/projects/{id}/                         	Delete project                [o]
-POST	        /api/projects/{id}/documents/	            Upload document               [o]
-GET	        /api/projects/{id}/documents/	                List documents                [o]
-DELETE  	/api/projects/{id}/documents/{doc_id}/         	Delete document               [o]
-POST    	/api/projects/{id}/chat/	                    Ask questions                 [o]
+Each project has its own document workspace and Chroma vector collection. Document ingestion runs asynchronously with Celery and Redis, while chat requests retrieve and rerank relevant document chunks before generating a grounded answer.
 
+## Highlights
 
+- **Project-based document management** — create, list, update, and delete projects.
+- **Multiple document formats** — supports PDF, DOCX, and TXT ingestion.
+- **Asynchronous processing** — Celery workers process uploaded documents outside the request-response cycle.
+- **Text chunking** — uses `RecursiveCharacterTextSplitter` with a 1,000-character chunk size and 100-character overlap.
+- **Vector search** — creates project-specific Chroma collections using OpenAI-compatible embeddings.
+- **Multi-query retrieval** — transforms a question into alternative phrasings to broaden retrieval.
+- **Document reranking** — sends retrieved passages to a configurable reranking API and uses the top-ranked results.
+- **Conversational chat memory** — stores user and assistant messages in PostgreSQL and includes recent history in subsequent LLM requests.
+- **Grounded answers** — prompts the assistant to answer from retrieved document context, identify missing information, and avoid inventing unsupported facts.
+- **Source references** — returns source document identifiers, filenames, and chunk indexes with answers.
+- **Ownership-aware API design** — project and document access should be scoped to the authenticated user.
 
-====================================
-You are a front engineer and developer; I make a backend that records users. The user uploads the document and asks a question and gets an answer from the docs. simply a RAG application backend. I give you all the endpoints. You have to write the HTML, CSS, and JS code for those endpoints. i also give you the a python code where you understand which parts are required for each endpoint requests.
-here is endpoints: 
-----------------------------------------
-# CiteVault - Asynchronous Multi-Format RAG Engine
+## How it works
 
+```mermaid
+flowchart TD
+    A[User uploads documents] --> B[Django REST API]
+    B --> C[Save document records and files]
+    C --> D[Queue Celery task]
+    D --> E[Redis broker]
+    E --> F[Celery worker]
+    F --> G[Load PDF, DOCX, or TXT]
+    G --> H[Split into text chunks]
+    H --> I[Generate embeddings]
+    I --> J[Project-specific Chroma collection]
 
-5. API endpoints I'd implement
-For your pipeline app, I'd start with these endpoints:
-Method    	Endpoint	                                     Purpose              checklist
-POST        /api/accounts/register/                         register user                 [o]
-POST        /api/accounts/login/                            login user                    [o]
-POST        /api/accounts/logout/                           logout user                   [o]
-GET         /api/accounts/profile/                           view profile                 [o]
-POST           /api/projects/	                            Create project                [o]
-GET	        /api/projects/	                                List user's projects          [o]
-GET	      /api/projects/{id}/	                            Project details               [o]
-PATCH   	/api/projects/{id}/	                            Update project                [x]
-DELETE  	/api/projects/{id}/                         	Delete project                [o]
-POST	        /api/projects/{id}/documents/	            Upload document               [o]
-GET	        /api/projects/{id}/documents/	                List documents                [o]
-DELETE  	/api/projects/{id}/documents/{doc_id}/         	Delete document               [o]
-POST    	/api/projects/{id}/chat/	                    Ask questions                 [o]
----------------------------------------
-here is the python script
--------------------------------------------
+    K[User asks a question] --> L[Chat API]
+    L --> M[Load conversation history]
+    M --> N[Generate alternative search queries]
+    N --> O[Search Chroma]
+    O --> P[Deduplicate retrieved chunks]
+    P --> Q[External reranking API]
+    Q --> R[LLM receives context and chat history]
+    R --> S[Save assistant response]
+    S --> T[Return answer and sources]
+```
 
-# ================================================================================
+### Document ingestion
 
+1. The API receives one or more files for a project.
+2. The documents are saved and a Celery task is queued.
+3. The worker loads supported files using LangChain document loaders.
+4. Text is split into overlapping chunks.
+5. Each chunk receives metadata such as its filename, document ID, project ID, and chunk index.
+6. Chunks are embedded in batches and stored in the project's Chroma collection.
+7. The document processing status is updated.
 
-import requests
-from pathlib import Path
-import mimetypes
+### Conversational retrieval
 
-BASE_URL = "http://127.0.0.1:8000"
+1. The chat endpoint loads previous messages for the project.
+2. Query transformation creates alternative phrasings of the current question.
+3. Chroma similarity search retrieves relevant chunks for each query.
+4. Duplicate results are removed.
+5. The reranking service orders the retrieved passages by relevance.
+6. The chat model receives the retrieved context, conversation history, and current question.
+7. The response and its source metadata are returned; the conversation messages are persisted.
 
-REGISTER_URL = f"{BASE_URL}/api/accounts/register/"
-LOGIN_URL = f"{BASE_URL}/api/accounts/login/"
-PROFILE_URL = f"{BASE_URL}/api/accounts/profile/"
-PROJECTS_URL = f"{BASE_URL}/api/projects/"
+## Technology stack
 
-# Test user
-USER_DATA = {
-    "email": "test1@example.com",
-    "username": "testuser_1",
-    "password": "testpassword123",
+| Area | Technology |
+|---|---|
+| Backend API | Python, Django, Django REST Framework |
+| Database | PostgreSQL |
+| Background jobs | Celery |
+| Message broker / result backend | Redis |
+| LLM orchestration | LangChain |
+| Embeddings and chat model interface | `langchain-openai` |
+| Vector database | Chroma |
+| Document loaders | LangChain Community |
+| Supported file formats | PDF, DOCX, TXT |
+| Reranking | Configurable HTTP reranking API |
+
+The model provider is configurable through an OpenAI-compatible API base URL. The environment variable names in the current implementation are listed below.
+
+## Project structure
+
+A simplified layout:
+
+```text
+CiteVault/
+├── config/
+│   ├── __init__.py
+│   ├── celery.py
+│   ├── settings.py
+│   └── urls.py
+├── accounts/
+├── projects/
+│   ├── models.py
+│   ├── serializers.py
+│   ├── views.py
+│   ├── services.py
+│   └── urls.py
+├── user_projects/
+│   └── ...                 # Project-specific uploaded files and vectors
+├── manage.py
+└── pyproject.toml
+```
+
+Your actual app and module names may differ. Keep credentials and local data directories out of version control.
+
+## Getting started
+
+### Prerequisites
+
+- Python
+- PostgreSQL
+- Redis
+- `uv` (used for dependency and command management in this project)
+- An API key for the configured model provider
+- Credentials and endpoint details for the reranking service
+
+### 1. Clone the repository
+
+```bash
+git clone <YOUR_GITHUB_REPOSITORY_URL>
+cd CiteVault
+```
+
+### 2. Install dependencies
+
+If the repository includes a `pyproject.toml` and `uv.lock`:
+
+```bash
+uv sync
+```
+
+Otherwise, add the packages used by the application to your project environment. The core packages include Django, Django REST Framework, Celery, Redis, LangChain, `langchain-community`, `langchain-openai`, `langchain-chroma`, `langchain-text-splitters`, `pypdf`, and `docx2txt`.
+
+### 3. Configure environment variables
+
+Create a `.env` file in the project root:
+
+```env
+# Model provider
+open_router_RAG_key=your_model_provider_api_key
+BASE_URL=your_openai_compatible_api_base_url
+embedd_model=your_embedding_model_name
+chat_model=your_chat_model_name
+
+# Ingestion and retrieval
+MAX_CHUNKS_PER_DOCUMENT=500
+EMBEDDING_BATCH_SIZE=64
+RETRIEVAL_K=4
+
+# Reranking service
+RERANK_MODEL=your_reranking_model_name
+RERANK_URL=your_reranking_api_endpoint
+```
+
+Use values that match the models and service you have configured. Do not commit `.env` or real API keys to GitHub.
+
+> Implementation note: the current chat retrieval code uses `k=4` directly in the similarity-search call. `RETRIEVAL_K` is read from the environment in the service module, but should be wired into that call if you want the setting to control retrieval dynamically.
+
+### 4. Configure PostgreSQL
+
+Create a PostgreSQL database and configure the database connection in your Django settings (or the environment-based settings used by your project).
+
+### 5. Start Redis
+
+On Ubuntu systems with Redis installed as a service:
+
+```bash
+sudo systemctl start redis
+redis-cli ping
+```
+
+The expected response is:
+
+```text
+PONG
+```
+
+The Celery broker and result backend can be configured in Django settings:
+
+```python
+CELERY_BROKER_URL = "redis://localhost:6379/0"
+CELERY_RESULT_BACKEND = "redis://localhost:6379/1"
+CELERY_ACCEPT_CONTENT = ["json"]
+CELERY_TASK_SERIALIZER = "json"
+CELERY_RESULT_SERIALIZER = "json"
+```
+
+### 6. Run database migrations
+
+```bash
+uv run manage.py makemigrations
+uv run manage.py migrate
+```
+
+### 7. Start the Django development server
+
+```bash
+uv run manage.py runserver
+```
+
+### 8. Start the Celery worker
+
+In a separate terminal, from the project root:
+
+```bash
+uv run celery -A config worker --loglevel=info
+```
+
+The Celery app must be exposed from `config/__init__.py`. Since the current processing tasks are defined in `projects/services.py` rather than the default `tasks.py`, configure discovery accordingly, for example:
+
+```python
+app.autodiscover_tasks(related_name="services")
+```
+
+Replace `config` and `projects` with your actual Django project and app package names if they differ.
+
+## API overview
+
+The routes below reflect the API structure used by the project. All project and document operations should require authentication and verify that the requested project belongs to the authenticated user.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `POST` | `/api/accounts/register/` | Register an account |
+| `POST` | `/api/accounts/login/` | Log in and obtain an access token |
+| `GET` | `/api/accounts/profile/` | Get the authenticated user's profile |
+| `POST` | `/api/projects/` | Create a project |
+| `GET` | `/api/projects/` | List the user's projects |
+| `GET` | `/api/projects/{project_id}/` | Retrieve project details |
+| `PATCH` | `/api/projects/{project_id}/` | Update a project |
+| `DELETE` | `/api/projects/{project_id}/` | Delete a project |
+| `POST` | `/api/projects/{project_id}/documents/` | Upload one or more documents |
+| `GET` | `/api/projects/{project_id}/documents/` | List project documents |
+| `DELETE` | `/api/projects/{project_id}/documents/{document_id}/` | Delete a document |
+| `POST` | `/api/projects/{project_id}/chat/` | Ask a question in the project conversation |
+| `GET` | `/api/projects/{project_id}/chat/history/` | Retrieve project chat history |
+
+Check your Django URL configuration for the exact routes enabled in your current branch.
+
+## Example API requests
+
+### Authentication
+
+Obtain an access token using your login endpoint. Pass it in subsequent requests:
+
+```http
+Authorization: Bearer <ACCESS_TOKEN>
+```
+
+### Create a project
+
+```http
+POST /api/projects/
+Content-Type: application/json
+Authorization: Bearer <ACCESS_TOKEN>
+```
+
+```json
+{
+  "name": "Research Project",
+  "description": "A project for exploring research documents."
 }
+```
 
-PROJECT_DATA = {
-    "name": "Test RAG Project",
-    "description": "Testing project CRUD and document upload.",
+### Upload documents
+
+Send files as multipart form data. Use the same `files` key for each file:
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -F "files=@document.pdf" \
+  -F "files=@notes.docx" \
+  http://127.0.0.1:8000/api/projects/<PROJECT_ID>/documents/
+```
+
+Supported extensions in the current ingestion service: `.pdf`, `.docx`, and `.txt`.
+
+### Ask a question
+
+```http
+POST /api/projects/{project_id}/chat/
+Content-Type: application/json
+Authorization: Bearer <ACCESS_TOKEN>
+```
+
+```json
+{
+  "question": "What are the main findings in these documents?"
 }
+```
 
-UPDATED_PROJECT_DATA = {
-    "name": "Updated RAG Project",
-    "description": "Project updated using PATCH.",
+### Ask a follow-up question
+
+```json
+{
+  "question": "Can you explain the second finding in more detail?"
 }
+```
 
-# Add paths to files that actually exist on your computer.
-DOCUMENT_PATHS = [
-    "sample.txt",
-    "sample.pdf",
-]
+The chat service uses saved conversation messages as context for follow-up questions.
 
-# Set True to permanently delete the project at the end.
-DELETE_PROJECT_AT_END = True
+### Retrieve chat history
 
+```http
+GET /api/projects/{project_id}/chat/history/
+Authorization: Bearer <ACCESS_TOKEN>
+```
 
-def print_response(title, response):
-    print(f"\n{'=' * 60}")
-    print(title)
-    print(f"Status: {response.status_code}")
+The response contains the persisted user and assistant messages for that project's conversation.
 
-    try:
-        print("Response:", response.json())
-    except ValueError:
-        print("Response:", response.text)
+## Document processing and status
 
-    print("=" * 60)
+Document ingestion is asynchronous. After upload, a document may be pending or processing before it reaches a final state.
 
+The current service uses these processing states:
 
-def check_response(response, expected_status, title):
-    print_response(title, response)
+- `PENDING` — waiting for background processing.
+- `PROCESSING` — being loaded, split, embedded, and stored.
+- `COMPLETED` — successfully processed.
+- `FAILED` — processing failed.
 
-    if response.status_code != expected_status:
-        raise AssertionError(
-            f"{title}: expected HTTP {expected_status}, " f"got {response.status_code}"
-        )
+The chat endpoint should be used after the project's documents have completed processing.
 
+## Configuration and implementation notes
 
-# =========================================================
-# AUTHENTICATION
-# =========================================================
+- The vector directory is organized by user and project under `BASE_DIR/user_projects/`.
+- Each project uses a collection name derived from its project ID.
+- The current chunking configuration is 1,000 characters with 100 characters of overlap.
+- The ingestion service limits chunks per document using `MAX_CHUNKS_PER_DOCUMENT`.
+- Embedding calls are grouped using `EMBEDDING_BATCH_SIZE`.
+- Query transformation currently generates three alternative phrasings and also searches with the original question.
+- Similarity search currently requests four results per transformed query.
+- Retrieved chunks are deduplicated before reranking.
+- The reranker is called through `RERANK_URL` with `RERANK_MODEL`.
+- Chat prompts instruct the model to ground factual claims in retrieved document context and to state when the documents do not provide enough information.
 
+## Running tests
 
-def register():
-    response = requests.post(
-        REGISTER_URL,
-        json=USER_DATA,
-    )
+Run your Django tests with:
 
-    print_response("REGISTER", response)
+```bash
+uv run manage.py test
+```
 
-    # 400 may mean the test user already exists.
-    if response.status_code not in (200, 201, 400):
-        response.raise_for_status()
+You can also use an API integration script to test registration, login, project operations, document uploads, document processing, conversational chat, and chat-history retrieval.
 
+For an end-to-end chat test, make sure:
 
-def login():
-    response = requests.post(
-        LOGIN_URL,
-        json={
-            "email": USER_DATA["email"],
-            "password": USER_DATA["password"],
-        },
-    )
+1. PostgreSQL is running.
+2. Redis is running.
+3. The Django development server is running.
+4. A Celery worker is running.
+5. The model and reranking API credentials are configured.
+6. At least one document has completed processing in the project.
 
-    check_response(response, 202, "LOGIN")
+## Security considerations
 
-    data = response.json()
-    access_token = data.get("access token")
+- Never commit API keys, passwords, database credentials, or `.env` files.
+- Scope project and document queries to the authenticated user.
+- Validate file extensions, file sizes, and file contents before processing.
+- Treat uploaded document text as untrusted input when constructing LLM prompts.
+- Apply request limits and authentication throttling before deploying publicly.
+- Configure CORS, allowed hosts, HTTPS, and production secrets appropriately.
+- Back up PostgreSQL data and any persistent document/vector storage you need to retain.
 
-    if not access_token:
-        raise ValueError("Access token not found. Check your login response.")
+## Current scope and future improvements
 
-    return access_token
+Potential next steps for the project include:
 
+- Separate conversations within a project.
+- Configurable chat-history window and token-aware history trimming.
+- Streaming chat responses.
+- More robust file-content validation and ingestion error reporting.
+- Retry-safe vector updates and cleanup.
+- Pagination and filtering for documents and chat history.
+- Automated tests for retrieval quality and source-grounded answers.
+- Production deployment with persistent storage and monitored background workers.
 
-def get_headers(token):
-    return {
-        "Authorization": f"Bearer {token}",
-    }
+## Contributing
 
+Contributions, bug reports, and suggestions are welcome. Open an issue to discuss a change before submitting a pull request.
 
-def get_profile(headers):
-    response = requests.get(
-        PROFILE_URL,
-        headers=headers,
-    )
+## License
 
-    check_response(response, 200, "PROFILE")
-    return response
-
-
-# =========================================================
-# PROJECT ENDPOINTS
-# =========================================================
-
-
-def create_project(headers):
-    response = requests.post(
-        PROJECTS_URL,
-        json=PROJECT_DATA,
-        headers=headers,
-    )
-
-    check_response(response, 201, "CREATE PROJECT")
-
-    return response.json()["data"]["id"]
-
-
-def list_projects(headers):
-    response = requests.get(
-        PROJECTS_URL,
-        headers=headers,
-    )
-
-    check_response(response, 200, "LIST PROJECTS")
-    return response
-
-
-def get_project(headers, project_id):
-    url = f"{PROJECTS_URL}{project_id}/"
-
-    response = requests.get(
-        url,
-        headers=headers,
-    )
-
-    check_response(response, 200, "GET PROJECT")
-    return response
-
-
-def update_project(headers, project_id):
-    url = f"{PROJECTS_URL}{project_id}/"
-
-    response = requests.patch(
-        url,
-        json=UPDATED_PROJECT_DATA,
-        headers=headers,
-    )
-
-    check_response(response, 200, "UPDATE PROJECT")
-    return response
-
-
-# =========================================================
-# DOCUMENT ENDPOINTS
-# =========================================================
-
-
-def upload_documents(headers, project_id, file_paths):
-    url = f"{PROJECTS_URL}{project_id}/documents/"
-
-    opened_files = []
-    files = []
-
-    try:
-        for file_path in file_paths:
-            path = Path(file_path)
-
-            if not path.is_file():
-                print(f"Skipping missing file: {path}")
-                continue
-
-            file_handle = path.open("rb")
-            opened_files.append(file_handle)
-
-            content_type = (
-                mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-            )
-
-            # Important: use the same multipart key "files"
-            # for every uploaded file.
-            files.append(("files", (path.name, file_handle, content_type)))
-
-        if not files:
-            print("No valid files available for upload.")
-            return None
-
-        response = requests.post(
-            url,
-            headers=headers,
-            files=files,
-        )
-
-        check_response(response, 201, "UPLOAD MULTIPLE DOCUMENTS")
-        return response
-
-    finally:
-        for file_handle in opened_files:
-            file_handle.close()
-
-
-def list_documents(headers, project_id):
-    url = f"{PROJECTS_URL}{project_id}/documents/"
-
-    response = requests.get(
-        url,
-        headers=headers,
-    )
-
-    check_response(response, 200, "LIST DOCUMENTS")
-    return response
-
-
-def delete_document(headers, project_id, document_id):
-    url = f"{PROJECTS_URL}{project_id}" f"/documents/{document_id}/"
-
-    response = requests.delete(
-        url,
-        headers=headers,
-    )
-
-    check_response(response, 200, "DELETE DOCUMENT")
-    return response
-
-
-# =========================================================
-# PROJECT DELETE
-# =========================================================
-
-
-def delete_project(headers, project_id):
-    url = f"{PROJECTS_URL}{project_id}/"
-
-    response = requests.delete(
-        url,
-        headers=headers,
-    )
-
-    check_response(response, 200, "DELETE PROJECT")
-    return response
-
-
-# =========================================================
-# MAIN TEST FLOW
-# =========================================================
-
-
-def main():
-
-    # 1. Register
-    register()
-
-    # 2. Login
-    token = login()
-    headers = get_headers(token)
-
-    # 3. Profile
-    get_profile(headers)
-
-    # 4. Create project
-    project_id = create_project(headers)
-    print("\nCreated project ID:", project_id)
-
-    # 5. List projects
-    list_projects(headers)
-
-    # 6. Get project details
-    get_project(headers, project_id)
-
-    # 7. Update project
-    update_project(headers, project_id)
-
-    # 8. Upload multiple documents
-    upload_documents(
-        headers,
-        project_id,
-        DOCUMENT_PATHS,
-    )
-
-    # 9. List documents
-    documents_response = list_documents(headers, project_id)
-
-    documents = documents_response.json().get("data", [])
-
-    print("\nUploaded document IDs:")
-    for document in documents:
-        print(document.get("id"), "-", document.get("original_filename"))
-
-    # 10. Delete the first document, if available
-    # if documents:
-    #     document_id = documents[0]["id"]
-
-    #     delete_document(
-    #         headers,
-    #         project_id,
-    #         document_id,
-    #     )
-
-    #     # Verify document deletion
-    #     list_documents(headers, project_id)
-    # else:
-    #     print("\nNo documents found to delete.")
-
-    # 11. Delete project
-    # if DELETE_PROJECT_AT_END:
-    #     delete_project(headers, project_id)
-
-    print("\nALL TESTS COMPLETED")
-
-
-if __name__ == "__main__":
-    main()
+Add a license before distributing or accepting external contributions. Until a license is added, the repository's code remains under its default copyright status.
